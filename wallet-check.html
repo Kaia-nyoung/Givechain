@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>GiveChain Wallet Check</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      font-family: Arial, sans-serif;
+      max-width: 600px;
+      margin: 70px auto;
+      padding: 20px;
+      color: #222;
+      background: #f7f7f7;
+    }
+    .container {
+      background: white;
+      border: 1px solid #ddd;
+      border-radius: 12px;
+      padding: 28px;
+    }
+    h1 { font-size: 25px; margin-top: 0; }
+    p { color: #666; }
+    button {
+      padding: 12px 18px;
+      margin: 5px 5px 15px 0;
+      cursor: pointer;
+      border: 1px solid #ccc;
+      border-radius: 6px;
+      background: #fff;
+      font-size: 14px;
+    }
+    button:hover { background: #eee; }
+    .info {
+      padding: 13px 0;
+      border-bottom: 1px solid #eee;
+      overflow-wrap: anywhere;
+    }
+    .label { font-weight: bold; }
+    .value { display: block; margin-top: 7px; }
+    #status { margin-top: 20px; font-weight: bold; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>GiveChain Wallet Check</h1>
+    <p>MetaMask 지갑과 GiveChain Local 네트워크 연결 확인</p>
+
+    <button id="connectBtn">MetaMask 연결</button>
+    <button id="networkBtn">GiveChain Local로 전환</button>
+    <button id="refreshBtn">정보 새로고침</button>
+
+    <div class="info">
+      <span class="label">ACCOUNT</span>
+      <span class="value" id="account">연결되지 않음</span>
+    </div>
+
+    <div class="info">
+      <span class="label">CHAIN ID</span>
+      <span class="value" id="chainId">-</span>
+    </div>
+
+    <div class="info">
+      <span class="label">NETWORK</span>
+      <span class="value" id="network">확인되지 않음</span>
+    </div>
+
+    <div id="status">STATUS: 연결 대기 중</div>
+  </div>
+
+  <script>
+    const CHAIN_ID = "0x7a6a";
+
+    const accountEl = document.getElementById("account");
+    const chainIdEl = document.getElementById("chainId");
+    const networkEl = document.getElementById("network");
+    const statusEl = document.getElementById("status");
+
+    function setStatus(message) {
+      statusEl.textContent = "STATUS: " + message;
+    }
+
+    function getEthereum() {
+      if (!window.ethereum) {
+        setStatus("MetaMask가 설치되어 있지 않습니다.");
+        return null;
+      }
+      return window.ethereum;
+    }
+
+    async function refreshWallet() {
+      const ethereum = getEthereum();
+      if (!ethereum) return;
+
+      try {
+        const accounts = await ethereum.request({
+          method: "eth_accounts"
+        });
+
+        const chainId = await ethereum.request({
+          method: "eth_chainId"
+        });
+
+        accountEl.textContent =
+          accounts.length > 0 ? accounts[0] : "연결되지 않음";
+
+        chainIdEl.textContent =
+          chainId + " (" + parseInt(chainId, 16) + ")";
+
+        const correctNetwork =
+          chainId.toLowerCase() === CHAIN_ID;
+
+        networkEl.textContent = correctNetwork
+          ? "GiveChain Local 연결됨"
+          : "다른 네트워크에 연결됨";
+
+        setStatus(
+          accounts.length === 0
+            ? "MetaMask 지갑 연결 필요"
+            : correctNetwork
+              ? "MetaMask 연결 완료"
+              : "GiveChain Local 네트워크로 전환 필요"
+        );
+      } catch (error) {
+        setStatus(error.message);
+      }
+    }
+
+    async function connectWallet() {
+      const ethereum = getEthereum();
+      if (!ethereum) return;
+
+      try {
+        await ethereum.request({
+          method: "eth_requestAccounts"
+        });
+        await refreshWallet();
+      } catch (error) {
+        setStatus("지갑 연결 실패: " + error.message);
+      }
+    }
+
+    async function switchNetwork() {
+      const ethereum = getEthereum();
+      if (!ethereum) return;
+
+      try {
+        await ethereum.request({
+          method: "wallet_switchEthereumChain",
+          params: [{ chainId: CHAIN_ID }]
+        });
+      } catch (error) {
+        if (error.code === 4902) {
+          try {
+            await ethereum.request({
+              method: "wallet_addEthereumChain",
+              params: [{
+                chainId: CHAIN_ID,
+                chainName: "GiveChain Local",
+                rpcUrls: ["http://127.0.0.1:8545"],
+                nativeCurrency: {
+                  name: "Ether",
+                  symbol: "ETH",
+                  decimals: 18
+                }
+              }]
+            });
+          } catch (addError) {
+            setStatus("네트워크 추가 실패: " + addError.message);
+            return;
+          }
+        } else {
+          setStatus("네트워크 전환 실패: " + error.message);
+          return;
+        }
+      }
+
+      await refreshWallet();
+    }
+
+    document.getElementById("connectBtn")
+      .addEventListener("click", connectWallet);
+
+    document.getElementById("networkBtn")
+      .addEventListener("click", switchNetwork);
+
+    document.getElementById("refreshBtn")
+      .addEventListener("click", refreshWallet);
+
+    if (window.ethereum) {
+      window.ethereum.on("accountsChanged", refreshWallet);
+      window.ethereum.on("chainChanged", refreshWallet);
+    }
+
+    refreshWallet();
+  </script>
+</body>
+</html>
