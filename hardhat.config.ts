@@ -3,7 +3,7 @@ import toolbox from "@nomicfoundation/hardhat-toolbox-mocha-ethers";
 
 export default defineConfig({
   plugins: [toolbox],
-  solidity: "0.8.20",
+  solidity: "0.8.34",
   networks: {
     hardhatMainnet: {
       type: "edr-simulated",

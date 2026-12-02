@@ -1,0 +1,566 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>GiveChain V2</title>
+  <style>
+    * { box-sizing: border-box; }
+
+    body {
+      font-family: Arial, sans-serif;
+      max-width: 1100px;
+      margin: 40px auto;
+      padding: 0 20px;
+      background: #f7f7f7;
+      color: #222;
+    }
+
+    section, .campaign {
+      background: white;
+      border: 1px solid #ddd;
+      border-radius: 14px;
+      padding: 20px;
+      margin: 16px 0;
+    }
+
+    input, select, button {
+      padding: 10px 12px;
+      margin: 4px;
+      border-radius: 8px;
+      border: 1px solid #ccc;
+    }
+
+    button { cursor: pointer; }
+    button:hover { opacity: 0.85; }
+
+    #accountInfo, #eventList, .campaign-info {
+      line-height: 1.8;
+      overflow-wrap: anywhere;
+    }
+
+    #status {
+      background: #eee;
+      border-radius: 10px;
+      padding: 14px;
+      margin-top: 20px;
+    }
+  </style>
+</head>
+<body>
+<main>
+  <h1>GiveChain</h1>
+
+  <section>
+    <h2>Wallet</h2>
+    <button id="connectBtn">MetaMask 연결</button>
+    <button id="refreshBtn">새로고침</button>
+    <div id="accountInfo">Wallet 연결 필요</div>
+  </section>
+
+  <section id="ownerPanel" hidden>
+    <h2>Campaign 생성</h2>
+    <input id="titleInput" placeholder="Campaign 제목">
+    <input id="goalInput" placeholder="목표 금액">
+    <input id="beneficiaryInput"
+           placeholder="Beneficiary Address" size="44">
+    <select id="assetSelect">
+      <option value="ETH">ETH</option>
+      <option value="GVT">GVT</option>
+    </select>
+    <button id="createBtn">Campaign 생성</button>
+  </section>
+
+  <section>
+    <h2>Campaign</h2>
+    <div id="campaignList">
+      Wallet 연결 후 Campaign이 표시됩니다.
+    </div>
+  </section>
+
+  <section>
+    <h2>On-chain Activity</h2>
+    <button id="eventsBtn">기부 Event 조회</button>
+    <ul id="eventList"></ul>
+  </section>
+
+  <div id="status">Ready</div>
+</main>
+
+  <script src="https://cdn.jsdelivr.net/npm/ethers@6/dist/ethers.umd.min.js">
+
+
+  </script>
+  <script>
+    const CHAIN_ID = 31338;
+
+    let provider;
+    let signer;
+    let account;
+
+    const GIVECHAIN_ADDRESS =
+      "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512";
+
+    const GIVECHAIN_ABI = [
+      "function createCampaign(string title, uint256 goal, address beneficiary, address asset) returns (uint256)",
+      "function owner() view returns (address)",
+      "function donateETH(uint256 id) payable",
+      "function finalizeCampaign(uint256 id)",
+      "function donations(uint256 id, address donor) view returns (uint256)",
+      "function refund(uint256 id)",
+      "function withdraw(uint256 id)",
+      "function donateToken(uint256 id, uint256 amount)",
+      "function campaignCount() view returns (uint256)",
+      "function campaigns(uint256) view returns (address owner, string title, uint256 goal, uint256 raised, address beneficiary, address asset, uint8 stage, bool withdrawn, uint256 refunded)"
+    ];
+
+    const STAGES = ["NONE", "OPEN", "SUCCESS", "FAILED"];
+
+    let giveChainRead;
+
+    async function loadCampaigns() {
+      const list = document.getElementById("campaignList");
+
+      if (!provider) {
+        list.textContent = "Wallet 연결이 필요합니다.";
+        return;
+      }
+
+      try {
+        giveChainRead = new ethers.Contract(
+          GIVECHAIN_ADDRESS,
+          GIVECHAIN_ABI,
+          provider
+        );
+
+        const appOwner = await giveChainRead.owner();
+
+        const isOwner =
+          account &&
+          account.toLowerCase() === appOwner.toLowerCase();
+
+        document.getElementById("ownerPanel").hidden = !isOwner;
+
+        const count = Number(await giveChainRead.campaignCount());
+        list.replaceChildren();
+
+        if (count === 0) {
+          list.textContent = "등록된 캠페인이 없습니다.";
+          return;
+        }
+
+        for (let id = 0; id < count; id++) {
+          const c = await giveChainRead.campaigns(id);
+
+          const unit = c.asset === ethers.ZeroAddress
+            ? "ETH" : "GVT";
+
+          const decimals = 18;
+
+          const card = document.createElement("div");
+          card.className = "campaign";
+
+          const title = document.createElement("h3");
+          title.textContent = "#" + id + " " + c.title;
+
+          const details = document.createElement("div");
+          details.className = "campaign-info";
+
+          details.textContent =
+            "Status: " + STAGES[Number(c.stage)] +
+            " | Goal: " + ethers.formatUnits(c.goal, decimals) + " " + unit +
+            " | Raised: " + ethers.formatUnits(c.raised, decimals) + " " + unit +
+            " | Withdrawn: " + c.withdrawn;
+
+
+          if (
+            Number(c.stage) === 1 &&
+            c.asset.toLowerCase() === ethers.ZeroAddress.toLowerCase()
+          ) {
+            const amountInput = document.createElement("input");
+            amountInput.type = "number";
+            amountInput.min = "0.000001";
+            amountInput.step = "any";
+            amountInput.placeholder = "기부할 ETH 금액";
+
+            const donateBtn = document.createElement("button");
+            donateBtn.textContent = "ETH 기부";
+
+            donateBtn.addEventListener("click", async () => {
+              const amountText = amountInput.value.trim();
+
+              if (!amountText || Number(amountText) <= 0) {
+                setStatus("올바른 ETH 기부 금액을 입력해 주세요.");
+                return;
+              }
+
+              try {
+                const amount = ethers.parseEther(amountText);
+
+                const contract = new ethers.Contract(
+                  GIVECHAIN_ADDRESS,
+                  GIVECHAIN_ABI,
+                  signer
+                );
+
+                donateBtn.disabled = true;
+                setStatus("MetaMask 기부 승인 대기 중...");
+
+                const tx = await contract.donateETH(id, {
+                  value: amount
+                });
+
+                setStatus("기부 트랜잭션 처리 중: " + tx.hash);
+                await tx.wait();
+
+                setStatus("ETH 기부 완료!");
+                await loadCampaigns();
+              } catch (error) {
+                setStatus("ETH 기부 실패: " + error.message);
+              } finally {
+                donateBtn.disabled = false;
+              }
+            });
+
+            card.append(amountInput, donateBtn);
+          }
+
+
+          if (
+            Number(c.stage) === 1 &&
+            c.asset.toLowerCase() ===
+              "0x5FbDB2315678afecb367f032d93F642f64180aa3".toLowerCase()
+          ) {
+            const tokenAddress =
+              "0x5FbDB2315678afecb367f032d93F642f64180aa3";
+
+            const tokenABI = [
+              "function approve(address spender, uint256 amount) returns (bool)",
+              "function allowance(address owner, address spender) view returns (uint256)",
+              "function balanceOf(address owner) view returns (uint256)"
+            ];
+
+            const amountInput = document.createElement("input");
+            amountInput.type = "number";
+            amountInput.min = "0.000001";
+            amountInput.step = "any";
+            amountInput.placeholder = "기부할 GVT 금액";
+
+            const approveBtn = document.createElement("button");
+            approveBtn.textContent = "Approve GVT";
+
+            const donateBtn = document.createElement("button");
+            donateBtn.textContent = "Donate GVT";
+
+            approveBtn.addEventListener("click", async () => {
+              try {
+                const amountText = amountInput.value.trim();
+                const amount = ethers.parseUnits(amountText, 18);
+
+                if (amount <= 0n) {
+                  setStatus("올바른 GVT 금액을 입력해 주세요.");
+                  return;
+                }
+
+                const token = new ethers.Contract(
+                  tokenAddress,
+                  tokenABI,
+                  signer
+                );
+
+                approveBtn.disabled = true;
+                setStatus("GVT 승인 요청 중...");
+
+                const tx = await token.approve(
+                  GIVECHAIN_ADDRESS,
+                  amount
+                );
+
+                await tx.wait();
+                setStatus("GVT Approve 완료!");
+              } catch (error) {
+                setStatus("Approve 실패: " + error.message);
+              } finally {
+                approveBtn.disabled = false;
+              }
+            });
+
+            donateBtn.addEventListener("click", async () => {
+              try {
+                const amountText = amountInput.value.trim();
+                const amount = ethers.parseUnits(amountText, 18);
+
+                if (amount <= 0n) {
+                  setStatus("올바른 GVT 금액을 입력해 주세요.");
+                  return;
+                }
+
+                const contract = new ethers.Contract(
+                  GIVECHAIN_ADDRESS,
+                  GIVECHAIN_ABI,
+                  signer
+                );
+
+                donateBtn.disabled = true;
+                setStatus("GVT 기부 승인 대기 중...");
+
+                const tx = await contract.donateToken(id, amount);
+
+                await tx.wait();
+                setStatus("GVT 기부 완료!");
+
+                await loadCampaigns();
+              } catch (error) {
+                setStatus("GVT 기부 실패: " + error.message);
+              } finally {
+                donateBtn.disabled = false;
+              }
+            });
+
+            card.append(amountInput, approveBtn, donateBtn);
+          }
+
+
+          if (
+            Number(c.stage) === 1 &&
+            account &&
+            account.toLowerCase() === appOwner.toLowerCase()
+          ) {
+            const finalizeBtn = document.createElement("button");
+            finalizeBtn.textContent = "Finalize";
+
+            finalizeBtn.addEventListener("click", async () => {
+              if (!confirm("이 캠페인을 마감하시겠습니까?")) return;
+
+              try {
+                const contract = new ethers.Contract(
+                  GIVECHAIN_ADDRESS,
+                  GIVECHAIN_ABI,
+                  signer
+                );
+
+                finalizeBtn.disabled = true;
+                setStatus("캠페인 마감 승인 대기 중...");
+
+                const tx = await contract.finalizeCampaign(id);
+                await tx.wait();
+
+                setStatus("캠페인 마감 완료!");
+                await loadCampaigns();
+              } catch (error) {
+                setStatus("Finalize 실패: " + error.message);
+              } finally {
+                finalizeBtn.disabled = false;
+              }
+            });
+
+            card.appendChild(finalizeBtn);
+          }
+
+
+          if (Number(c.stage) === 3 && account) {
+            const myDonation = await giveChainRead.donations(id, account);
+
+            if (myDonation > 0n) {
+              const refundBtn = document.createElement("button");
+              refundBtn.textContent = "Refund";
+
+              const donationInfo = document.createElement("p");
+              donationInfo.textContent =
+                "환불 가능 금액: " +
+                ethers.formatUnits(myDonation, 18) + " " + unit;
+
+              refundBtn.addEventListener("click", async () => {
+                try {
+                  const contract = new ethers.Contract(
+                    GIVECHAIN_ADDRESS,
+                    GIVECHAIN_ABI,
+                    signer
+                  );
+
+                  refundBtn.disabled = true;
+                  setStatus("환불 트랜잭션 승인 대기 중...");
+
+                  const tx = await contract.refund(id);
+                  await tx.wait();
+
+                  setStatus("Refund 완료!");
+                  await loadCampaigns();
+                } catch (error) {
+                  setStatus("Refund 실패: " + error.message);
+                } finally {
+                  refundBtn.disabled = false;
+                }
+              });
+
+              card.append(donationInfo, refundBtn);
+            }
+          }
+
+
+          if (
+            Number(c.stage) === 2 &&
+            !c.withdrawn &&
+            account &&
+            account.toLowerCase() === c.beneficiary.toLowerCase()
+          ) {
+            const withdrawBtn = document.createElement("button");
+            withdrawBtn.textContent = "Withdraw";
+
+            withdrawBtn.addEventListener("click", async () => {
+              try {
+                const contract = new ethers.Contract(
+                  GIVECHAIN_ADDRESS,
+                  GIVECHAIN_ABI,
+                  signer
+                );
+
+                withdrawBtn.disabled = true;
+                setStatus("출금 트랜잭션 승인 대기 중...");
+
+                const tx = await contract.withdraw(id);
+                await tx.wait();
+
+                setStatus("Withdraw 완료!");
+                await loadCampaigns();
+              } catch (error) {
+                setStatus("Withdraw 실패: " + error.message);
+              } finally {
+                withdrawBtn.disabled = false;
+              }
+            });
+
+            card.appendChild(withdrawBtn);
+          }
+
+          card.prepend(title, details);
+
+          list.appendChild(card);
+        }
+
+        setStatus(count + "개 캠페인 조회 완료");
+      } catch (error) {
+        setStatus("캠페인 조회 실패: " + error.message);
+      }
+    }
+
+    const accountInfo = document.getElementById("accountInfo");
+    const statusEl = document.getElementById("status");
+
+    function setStatus(message) {
+      statusEl.textContent = message;
+    }
+
+    async function connectWallet() {
+      if (!window.ethereum) {
+        setStatus("MetaMask가 설치되어 있지 않습니다.");
+        return;
+      }
+
+      try {
+        await window.ethereum.request({
+          method: "eth_requestAccounts"
+        });
+
+        provider = new ethers.BrowserProvider(window.ethereum);
+        signer = await provider.getSigner();
+        account = await signer.getAddress();
+
+        const network = await provider.getNetwork();
+
+        accountInfo.textContent =
+          "Account: " + account +
+          " | Chain ID: " + network.chainId.toString();
+
+        if (Number(network.chainId) !== CHAIN_ID) {
+          setStatus("GiveChain Local 네트워크로 전환해 주세요.");
+          return;
+        }
+
+        setStatus("MetaMask 연결 완료");
+        await loadCampaigns();
+      } catch (error) {
+        setStatus("연결 실패: " + error.message);
+      }
+    }
+
+    document.getElementById("connectBtn")
+      .addEventListener("click", connectWallet);
+
+    document.getElementById("refreshBtn")
+      .addEventListener("click", connectWallet);
+
+    if (window.ethereum) {
+      window.ethereum.on("accountsChanged", () => {
+        connectWallet();
+      });
+
+      window.ethereum.on("chainChanged", () => {
+        window.location.reload();
+      });
+    }
+      async function createCampaign() {
+      if (!signer || !account) {
+        setStatus("MetaMask 연결이 필요합니다.");
+        return;
+      }
+
+      try {
+        const title = document.getElementById("titleInput").value.trim();
+        const goalText = document.getElementById("goalInput").value.trim();
+        const beneficiary =
+          document.getElementById("beneficiaryInput").value.trim();
+        const assetType = document.getElementById("assetSelect").value;
+
+        if (!title || !goalText || !ethers.isAddress(beneficiary)) {
+          setStatus("제목, 목표 금액, 수혜자 주소를 확인해 주세요.");
+          return;
+        }
+
+        if (!Number.isFinite(Number(goalText)) || Number(goalText) <= 0) {
+          setStatus("목표 금액은 0보다 커야 합니다.");
+          return;
+        }
+
+        const goal = ethers.parseUnits(goalText, 18);
+
+        const tokenAddress =
+          "0x5FbDB2315678afecb367f032d93F642f64180aa3";
+
+        const asset = assetType === "ETH"
+          ? ethers.ZeroAddress
+          : tokenAddress;
+
+        const giveChainWrite = new ethers.Contract(
+          GIVECHAIN_ADDRESS,
+          GIVECHAIN_ABI,
+          signer
+        );
+
+        setStatus("캠페인 생성 트랜잭션 승인 대기 중...");
+
+        const tx = await giveChainWrite.createCampaign(
+          title,
+          goal,
+          beneficiary,
+          asset
+        );
+
+        setStatus("트랜잭션 처리 중: " + tx.hash);
+
+        await tx.wait();
+
+        setStatus("캠페인 생성 완료!");
+        await loadCampaigns();
+
+      } catch (error) {
+        setStatus("캠페인 생성 실패: " + error.message);
+      }
+    }
+
+    document.getElementById("createBtn")
+      .addEventListener("click", createCampaign);
+</script>
+
+</body>
+</html>
